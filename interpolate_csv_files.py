@@ -1,0 +1,57 @@
+import os
+from pathlib import Path
+
+import numpy as np
+from scipy.interpolate import interp1d
+
+
+DATA_DIR = Path(__file__).resolve().parent / "Recovery_Coefficient_Data"
+X_MIN = 0.0
+X_MAX = 37.0
+N_POINTS = 800
+
+
+def interpolate_csv_file(input_path: Path, output_path: Path) -> None:
+    """Interpolate a recovery-curve CSV to 800 points between 0 and 37 mm and save it."""
+    rc_curve = np.loadtxt(input_path, delimiter=",", skiprows=1)
+    x_data = rc_curve[:, 0]
+    y_data = rc_curve[:, 1]
+
+    order = np.argsort(x_data)
+    x_sorted = x_data[order]
+    y_sorted = y_data[order]
+
+    x_out = np.linspace(X_MIN, X_MAX, N_POINTS)
+    kind = "cubic" if len(x_sorted) >= 4 else "linear"
+    interp_func = interp1d(x_sorted, y_sorted, kind=kind, fill_value="extrapolate")
+    y_out = interp_func(x_out)
+
+    np.savetxt(
+        output_path,
+        np.column_stack([x_out, y_out]),
+        delimiter=",",
+        header="x,y",
+        comments="",
+        fmt=["%.10f", "%.15f"],
+    )
+
+
+def main() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    csv_files = sorted(
+        path for path in DATA_DIR.glob("rc_curve*.csv") if path.is_file()
+    )
+
+    if not csv_files:
+        print(f"No CSV files matching 'rc_curve*.csv' were found in {DATA_DIR}")
+        return
+
+    for input_path in csv_files:
+        output_path = DATA_DIR / f"interpolated_{input_path.name}"
+        interpolate_csv_file(input_path, output_path)
+        print(f"Saved {output_path.name}")
+
+
+if __name__ == "__main__":
+    main()
