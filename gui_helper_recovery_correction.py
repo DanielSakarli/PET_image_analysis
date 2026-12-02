@@ -40,16 +40,52 @@ MAJOR_MINOR_AXIS_PDF = os.path.join(
 )
 
 # Text displayed in the GUI -> internal calculation value.
-QUANTIFICATION_DISPLAY_TO_VALUE = {
+BASE_QUANTIFICATION_DISPLAY_TO_VALUE = {
     "cₚₑₐₖ": "c_peak",
     "cₘₑₐₙ": "c_mean",
     "cₙ": "c_N",
+}
+
+C_PEAK_VOLUME_DISPLAY_TO_VALUE = {
+    "cₚₑₐₖ 250 µL (7.816 mm diameter)": "c_peak_250uL",
+    "cₚₑₐₖ 200 µL (7.256 mm diameter)": "c_peak_200uL",
+    "cₚₑₐₖ 150 µL (6.592 mm diameter)": "c_peak_150uL",
+    "cₚₑₐₖ 100 µL (5.760 mm diameter)": "c_peak_100uL",
+    "cₚₑₐₖ 50 µL (4.570 mm diameter)": "c_peak_50uL",
+    "cₚₑₐₖ 25 µL (3.628 mm diameter)": "c_peak_25uL",
+    "cₚₑₐₖ 12.5 µL (2.880 mm diameter)": "c_peak_12_5uL",
+}
+
+QUANTIFICATION_DISPLAY_TO_VALUE = {
+    **BASE_QUANTIFICATION_DISPLAY_TO_VALUE,
+    **C_PEAK_VOLUME_DISPLAY_TO_VALUE,
 }
 
 N_VALUES = (
     1, 2, 3, 4, 5, 10, 15, 20,
     25, 30, 35, 40,
 )
+
+BACKGROUND_SUBTRACTION_OPTIONS = (
+    "With background subtraction",
+    "Without background subtraction",
+)
+
+RC_CURVE_PREFIX_OPTIONS = (
+    "regressed_",
+    "biexponential_",
+    "regressed_arctangent_",
+    "asymptotic_",
+    "logistic_regression_",
+)
+
+RC_CURVE_PREFIX_LABELS = {
+    "regressed_": "Regression",
+    "biexponential_": "Bi-exponential",
+    "regressed_arctangent_": "Sigmoid arctangent",
+    "asymptotic_": "Asymptotic",
+    "logistic_regression_": "Logistic",
+}
 
 
 # ----------------------------------------------------------------------
@@ -646,15 +682,8 @@ def display_recovery_curve(plot_frame, result):
     """
     Display recovery-coefficient calculation results.
 
-    The calculation callback must return a dictionary containing:
-        x_data
-        y_data
-        major_diameter
-        minor_diameter
-        rc_major
-        rc_minor
-        rc_mean
-        x_mean
+    The calculation callback must return a dictionary containing a
+    ``curves`` list and the selected major and minor diameters.
     """
     for child in plot_frame.winfo_children():
         child.destroy()
@@ -669,28 +698,81 @@ def display_recovery_curve(plot_frame, result):
     if previous_figure is not None:
         plt.close(previous_figure)
 
-    x_data = result["x_data"]
-    y_data = result["y_data"]
+    curves = result["curves"]
     major_diameter = result["major_diameter"]
     minor_diameter = result["minor_diameter"]
-    rc_major = result["rc_major"]
-    rc_minor = result["rc_minor"]
-    rc_mean = result["rc_mean"]
-    x_mean = result["x_mean"]
-    measured_x = result["measured_x"]
-    measured_y = result["measured_y"]
+    measured_x = curves[0]["measured_x"]
+    measured_y = curves[0]["measured_y"]
 
     figure, axis = plt.subplots(
         figsize=(5.5, 4.2)
     )
 
-    axis.plot(
-        x_data,
-        y_data,
-        color="red",
-        linewidth=2,
-        label="Interpolated RC curve",
-    )
+    curve_colors = []
+    for curve_index, curve in enumerate(curves):
+        curve_prefix = curve["curve_prefix"]
+        model_name = RC_CURVE_PREFIX_LABELS.get(
+            curve_prefix,
+            curve_prefix.rstrip("_"),
+        )
+        rmse_label = (
+            f"RMSE={curve['rmse']:.3f}"
+            if curve["rmse"] is not None
+            else "RMSE not stored"
+        )
+        label = f"{model_name} ({rmse_label})"
+
+        line, = axis.plot(
+            curve["x_data"],
+            curve["y_data"],
+            linewidth=2,
+            label=label,
+        )
+        color = line.get_color()
+        curve_colors.append(color)
+
+        axis.scatter(
+            [major_diameter, minor_diameter],
+            [curve["rc_major"], curve["rc_minor"]],
+            color=color,
+            zorder=5,
+            s=20,
+        )
+        annotation_offset = 1.2 + curve_index * 0.8
+        axis.text(
+            major_diameter - 0.5,
+            curve["rc_major"] + annotation_offset,
+            f"{curve['rc_major']:.2f}",
+            color=color,
+            fontsize=8,
+            ha="right",
+        )
+        axis.text(
+            minor_diameter - 0.5,
+            curve["rc_minor"] + annotation_offset,
+            f"{curve['rc_minor']:.2f}",
+            color=color,
+            fontsize=8,
+            ha="right",
+        )
+
+    for curve, color in zip(curves, curve_colors):
+        axis.scatter(
+            [curve["x_mean"]],
+            [curve["rc_mean"]],
+            color=color,
+            marker="x",
+            zorder=6,
+            label=f"Mean RC = {curve['rc_mean']:.2f}",
+        )
+        axis.text(
+            curve["x_mean"] - 0.5,
+            curve["rc_mean"] + 1.2,
+            f"{curve['rc_mean']:.2f}",
+            color=color,
+            fontsize=8,
+            ha="right",
+        )
 
     axis.scatter(
         measured_x,
@@ -699,21 +781,6 @@ def display_recovery_curve(plot_frame, result):
         zorder=5,
         s=20,
         label="Measured points",
-    )
-
-    axis.scatter(
-        [major_diameter, minor_diameter],
-        [rc_major, rc_minor],
-        color="red",
-        zorder=5,
-    )
-
-    axis.scatter(
-        [x_mean],
-        [rc_mean],
-        color="blue",
-        zorder=5,
-        label=rf"$rc_{{mean}} = {rc_mean:.2f}$",
     )
 
     axis.axvline(
@@ -730,35 +797,8 @@ def display_recovery_curve(plot_frame, result):
         label=f"y' = {minor_diameter:g} mm",
     )
 
-    axis.text(
-        major_diameter - 0.5,
-        rc_major + 1.2,
-        f"{rc_major:.2f}",
-        color="red",
-        fontsize=10,
-        ha="right",
-    )
-
-    axis.text(
-        minor_diameter - 0.5,
-        rc_minor + 1.2,
-        f"{rc_minor:.2f}",
-        color="red",
-        fontsize=10,
-        ha="right",
-    )
-
-    axis.text(
-        x_mean - 0.5,
-        rc_mean + 1.2,
-        f"{rc_mean:.2f}",
-        color="blue",
-        fontsize=10,
-        ha="right",
-    )
-
     axis.set_title(
-        "Interpolated Recovery Curve",
+        "Recovery Curves",
         fontsize=14,
     )
     axis.set_xlabel(
@@ -769,7 +809,13 @@ def display_recovery_curve(plot_frame, result):
         "Recovery Coefficient [%]",
         fontsize=13,
     )
-    axis.set_ylim([0, 140])
+    y_max = (
+        200
+        if result["background_subtraction_choice"]
+        == "With background subtraction"
+        else 140
+    )
+    axis.set_ylim([0, y_max])
     axis.set_xlim([0, 37.5])
     axis.legend()
     figure.tight_layout()
@@ -806,11 +852,15 @@ def show_rc_selection_popup(
         Function called as:
 
         calculation_callback(
-            activity_choice,
-            quantification_choice,
-            major_diameter,
-            minor_diameter,
-            n_value,
+            activity_choice=...,
+            quantification_choice=...,
+            background_subtraction_choice=...,
+            enforce_zero=...,
+            use_2d_initialization=...,
+            curve_prefixes=...,
+            major_diameter=...,
+            minor_diameter=...,
+            n_value=...,
         )
 
         It must return a result dictionary for
@@ -838,12 +888,23 @@ def show_rc_selection_popup(
     activity_var = tk.StringVar(
         value="Cold background scan"
     )
+    background_subtraction_var = tk.StringVar(
+        value=BACKGROUND_SUBTRACTION_OPTIONS[0]
+    )
+    enforce_zero_var = tk.BooleanVar(value=True)
+    use_2d_initialization_var = tk.BooleanVar(value=False)
+    curve_prefix_vars = {
+        prefix: tk.BooleanVar(
+            value=prefix == "logistic_regression_"
+        )
+        for prefix in RC_CURVE_PREFIX_OPTIONS
+    }
     quantification_display_var = tk.StringVar(
-        value="cₚₑₐₖ"
+        value="cₚₑₐₖ 250 µL (7.816 mm diameter)"
     )
     n_var = tk.StringVar(value="4")
-    major_diameter_var = tk.StringVar()
-    minor_diameter_var = tk.StringVar()
+    major_diameter_var = tk.StringVar(value="8")
+    minor_diameter_var = tk.StringVar(value="8")
 
     form_frame = tk.Frame(popup)
     form_frame.pack(
@@ -857,6 +918,32 @@ def show_rc_selection_popup(
     )
 
     # ------------------------------------------------------------------
+    # Background subtraction method
+    # ------------------------------------------------------------------
+
+    tk.Label(
+        form_frame,
+        text="Background subtraction method:",
+    ).grid(
+        row=0,
+        column=0,
+        sticky="w",
+        pady=4,
+    )
+
+    tk.OptionMenu(
+        form_frame,
+        background_subtraction_var,
+        *BACKGROUND_SUBTRACTION_OPTIONS,
+    ).grid(
+        row=0,
+        column=1,
+        sticky="w",
+        padx=5,
+        pady=4,
+    )
+
+    # ------------------------------------------------------------------
     # Activity
     # ------------------------------------------------------------------
 
@@ -864,7 +951,7 @@ def show_rc_selection_popup(
         form_frame,
         text="Activity:",
     ).grid(
-        row=0,
+        row=1,
         column=0,
         sticky="w",
         pady=4,
@@ -877,7 +964,7 @@ def show_rc_selection_popup(
         "1:4 activity concentration ratio",
     )
     activity_menu.grid(
-        row=0,
+        row=1,
         column=1,
         sticky="w",
         padx=5,
@@ -913,7 +1000,7 @@ def show_rc_selection_popup(
         form_frame,
         text="Quantification method:",
     ).grid(
-        row=1,
+        row=2,
         column=0,
         sticky="w",
         pady=4,
@@ -922,11 +1009,11 @@ def show_rc_selection_popup(
     quantification_menu = tk.OptionMenu(
         form_frame,
         quantification_display_var,
-        *QUANTIFICATION_DISPLAY_TO_VALUE.keys(),
+        *BASE_QUANTIFICATION_DISPLAY_TO_VALUE.keys(),
     )
-    quantification_menu.configure(width=10)
+    quantification_menu.configure(width=18)
     quantification_menu.grid(
-        row=1,
+        row=2,
         column=1,
         sticky="w",
         padx=5,
@@ -978,20 +1065,20 @@ def show_rc_selection_popup(
     )
 
     n_label.grid(
-        row=2,
+        row=3,
         column=0,
         sticky="w",
         pady=4,
     )
     n_menu.grid(
-        row=2,
+        row=3,
         column=1,
         sticky="w",
         padx=5,
         pady=4,
     )
     n_help_button.grid(
-        row=2,
+        row=3,
         column=2,
         sticky="w",
         pady=4,
@@ -1013,6 +1100,34 @@ def show_rc_selection_popup(
             n_menu.grid_remove()
             n_help_button.grid_remove()
 
+    def update_quantification_options(*args):
+        options = list(BASE_QUANTIFICATION_DISPLAY_TO_VALUE)
+        options.extend(C_PEAK_VOLUME_DISPLAY_TO_VALUE)
+
+        selected_option = quantification_display_var.get()
+        menu = quantification_menu["menu"]
+        menu.delete(0, "end")
+        for option in options:
+            menu.add_command(
+                label=option,
+                command=lambda value=option: (
+                    quantification_display_var.set(value)
+                ),
+            )
+
+        if selected_option not in options:
+            quantification_display_var.set("cₚₑₐₖ")
+
+    background_subtraction_var.trace_add(
+        "write",
+        update_quantification_options,
+    )
+    activity_var.trace_add(
+        "write",
+        update_quantification_options,
+    )
+    update_quantification_options()
+
     quantification_display_var.trace_add(
         "write",
         update_n_visibility,
@@ -1027,7 +1142,7 @@ def show_rc_selection_popup(
         form_frame,
         text="Major VOI diameter (mm):",
     ).grid(
-        row=3,
+        row=4,
         column=0,
         sticky="w",
         pady=4,
@@ -1038,7 +1153,7 @@ def show_rc_selection_popup(
         textvariable=major_diameter_var,
         width=12,
     ).grid(
-        row=3,
+        row=4,
         column=1,
         sticky="w",
         padx=5,
@@ -1075,7 +1190,7 @@ def show_rc_selection_popup(
         form_frame,
         text="Minor VOI diameter (mm):",
     ).grid(
-        row=4,
+        row=5,
         column=0,
         sticky="w",
         pady=4,
@@ -1086,12 +1201,65 @@ def show_rc_selection_popup(
         textvariable=minor_diameter_var,
         width=12,
     ).grid(
-        row=4,
+        row=5,
         column=1,
         sticky="w",
         padx=5,
         pady=4,
     )
+
+    tk.Checkbutton(
+        form_frame,
+        text='Enforce recovery curve to pass through (0, 0)',
+        variable=enforce_zero_var,
+    ).grid(
+        row=6,
+        column=0,
+        columnspan=3,
+        sticky="w",
+        pady=4,
+    )
+
+    tk.Checkbutton(
+        form_frame,
+        text="c_peak calculated with a 2D initialization",
+        variable=use_2d_initialization_var,
+    ).grid(
+        row=7,
+        column=0,
+        columnspan=3,
+        sticky="w",
+        pady=4,
+    )
+
+    tk.Label(
+        form_frame,
+        text="Regression models:",
+    ).grid(
+        row=8,
+        column=0,
+        sticky="w",
+        pady=4,
+    )
+
+    model_checkbox_frame = tk.Frame(form_frame)
+    model_checkbox_frame.grid(
+        row=8,
+        column=1,
+        sticky="w",
+        padx=5,
+        pady=4,
+    )
+    for model_index, prefix in enumerate(RC_CURVE_PREFIX_OPTIONS):
+        tk.Checkbutton(
+            model_checkbox_frame,
+            text=RC_CURVE_PREFIX_LABELS[prefix],
+            variable=curve_prefix_vars[prefix],
+        ).grid(
+            row=model_index // 2,
+            column=model_index % 2,
+            sticky="w",
+        )
 
     make_help_button(
         form_frame,
@@ -1133,6 +1301,22 @@ def show_rc_selection_popup(
 
     def confirm_selection():
         activity_choice = activity_var.get()
+        background_subtraction_choice = (
+            background_subtraction_var.get()
+        )
+        selected_curve_prefixes = [
+            prefix
+            for prefix in RC_CURVE_PREFIX_OPTIONS
+            if curve_prefix_vars[prefix].get()
+        ]
+
+        if not selected_curve_prefixes:
+            messagebox.showerror(
+                "Selection Error",
+                "Select at least one regression model.",
+                parent=popup,
+            )
+            return
 
         quantification_choice = (
             QUANTIFICATION_DISPLAY_TO_VALUE.get(
@@ -1184,6 +1368,14 @@ def show_rc_selection_popup(
             result = calculation_callback(
                 activity_choice=activity_choice,
                 quantification_choice=quantification_choice,
+                background_subtraction_choice=(
+                    background_subtraction_choice
+                ),
+                enforce_zero=enforce_zero_var.get(),
+                use_2d_initialization=(
+                    use_2d_initialization_var.get()
+                ),
+                curve_prefixes=selected_curve_prefixes,
                 major_diameter=major_diameter,
                 minor_diameter=minor_diameter,
                 n_value=n_var.get(),

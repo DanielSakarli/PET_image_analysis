@@ -34,11 +34,11 @@ from tqdm import tqdm
 # Print version numbers
 print(f"pydicom version: {pydicom.__version__}")
 print(f"tkinter version: {tk.TkVersion}")
-print(f"matplotlib version: {matplotlib.__version__}")
+#print(f"matplotlib version: {matplotlib.__version__}")
 print(f"numpy version: {np.__version__}")
-print(f"scipy version: {scipy.__version__}")
+#print(f"scipy version: {scipy.__version__}")
 print(f"pickle version: {pickle.format_version}")
-print(f"tqdm version: {tqdm.__version__}")
+#print(f"tqdm version: {tqdm.__version__}")
 
 # Initialize global variables
 rgb_image = None
@@ -71,6 +71,8 @@ def load_dicom_images(directory):
         except Exception as e:
             print(f"Error reading {filepath}: {e}")
 
+    dicom_images.sort(key=lambda image: int(image.InstanceNumber))
+
     #print(f"Pixel array of dicom images in load_dicom_images: {dicom_images[0].pixel_array}")
     #print(f"Five maximal values of the 62nd DICOM image: {np.sort(dicom_images[61].pixel_array.flatten())[-5:]}")
     return dicom_images
@@ -101,13 +103,19 @@ def display_dicom_image(dicom_image, canvas, ax, rois=None, roi_pixels=None):
         alpha = 0.5  # Transparency level for the ROI masks
         for mask in roi_masks:
             if mask.shape == (512, 512):
+                included_voxels = mask > 0
                 # Blend the ROI color with the existing color
-                rgb_image[mask] = (1 - alpha) * rgb_image[mask] + alpha * roi_color
+                rgb_image[included_voxels] = (
+                    (1 - alpha) * rgb_image[included_voxels] + alpha * roi_color
+                )
             elif mask.shape == (127, 512, 512):
                 # Extract the relevant slice from the 3D mask
                 slice_index = current_index  # Assuming current_index is the relevant slice index
                 if 0 <= slice_index < mask.shape[0]:
-                    rgb_image[mask[slice_index]] = (1 - alpha) * rgb_image[mask[slice_index]] + alpha * roi_color
+                    included_voxels = mask[slice_index] > 0
+                    rgb_image[included_voxels] = (
+                        (1 - alpha) * rgb_image[included_voxels] + alpha * roi_color
+                    )
                 else:
                     print(f"Slice index {slice_index} is out of bounds for mask with shape {mask.shape}")
             else:
@@ -222,8 +230,10 @@ def background_variability(current_index):
     sphere_sizes = [10, 13, 17, 22, 28, 37]  # Sphere sizes in mm
     # Extract slice_thickness using the DICOM tag's hexadecimal code
     slice_thickness = dicom_images[0][0x0018, 0x0050].value
-    #pixel_spacing = dicom_images[0][0x0028, 0x0030].value
-    
+    pixel_spacing = dicom_images[0][0x0028, 0x0030].value
+    print(f"Slice thickness: {slice_thickness} mm")
+    print(f"Pixel spacing: {pixel_spacing} mm")
+
     # Calculate the number of slices for 10 mm and 20 mm
     slices_in_10mm = round(10.0 / slice_thickness)
     slices_in_20mm = round(20.0 / slice_thickness)
@@ -252,8 +262,7 @@ def background_variability(current_index):
         # Extract pixel values from circular rois
         # There are 5 slices which are being analyzed and in each of these 5 slices we have a rois matrix of 12x6 rois.
         # I want to save for each column of the rois matrix the average pixel value for the 12 rois per slice, i.e. 60 average pixel
-        # values of the 12 pixels per slice with 5 slices. So in the end I want a 60x6 matrix with the average pixel values of each ROI.
-
+        # values of the 12 rois per slice with 5 slices. So in the end I want a 60x6 matrix with the average pixel values of each ROI.
 
         if rois:
             for col in range(6):  # Iterate over each column of ROIs
@@ -295,7 +304,7 @@ def background_variability(current_index):
 
             
     
-    # Print the 60x6 matrix with the average pixel values
+    # Print the 60x6 matrix with the average pixel values of the background ROIs
     for row_idx, row in enumerate(mean_values):
         for col_idx, col in enumerate(row):
             if col:
@@ -365,12 +374,11 @@ def background_variability(current_index):
 # Function to handle "Select" button click (saves the current slice)
 def select_slice():
     selected_slice = dicom_images[current_index]
-    save_selected_slice(selected_slice)
+    #save_selected_slice(selected_slice)
     background_variability(current_index)
     process_rois_for_predefined_centers('voi') # initialize the 3D VOI mask
     #process_rois_for_predefined_centers('roi') # initialize the 2D ROI mask
-    suv_peak_with_spherical_voi() # Get the SUV_peak with 2D ROI mask (3D is computationally too expensive)
-    
+    #suv_peak_with_spherical_voi() # Get the SUV_peak with 2D ROI mask (3D is computationally too expensive)
 
 # Function to save the selected DICOM slice
 def save_selected_slice(dicom_image):
@@ -453,6 +461,20 @@ def get_mean_value(image_stack, mask):
     # Calculate and return the mean value of the pixel values
     return np.mean(pixel_values)
 
+def get_mean_value_fractional_voxels(image_stack, mask):
+    """
+    Calculate the voxel-weighted mean value within a fractional mask.
+
+    Each mask value represents the fraction of that voxel inside the VOI.
+    """
+    included_voxels = mask > 0
+    if not np.any(included_voxels):
+        raise ValueError("The mask does not include any voxels.")
+
+    pixel_values = image_stack[included_voxels]
+    voxel_weights = np.asarray(mask[included_voxels], dtype=float)
+    return np.average(pixel_values, weights=voxel_weights)
+
 def calculate_SUV_N():
     #process_rois_for_predefined_centers('roi') # initialize the 2D ROI mask
     #suv_peak_values = suv_peak_with_spherical_voi() # Get the SUV_peak with 2D ROI mask (3D is computationally too expensive)
@@ -471,7 +493,7 @@ def calculate_SUV_N():
         # Plot for SUV_N vs N for different spheres
         # Loop over each sphere in roi_masks_array
         for i, sphere_size in enumerate(sphere_sizes):
-            masked_values = image_stack[roi_masks_array[i]]
+            masked_values = image_stack[roi_masks_array[i] > 0]
             if masked_values.size == 0:
                 print(f"No masked values found for sphere size {sphere_size} mm.")
                 continue
@@ -600,19 +622,44 @@ def process_suv_peak(args, radius_pixels, image_stack):
     # Leave the z-coord. to be the sphere index because the logic from suv_peak_with_spherical_voi() 
     # but pass on to can_place_sphere() the current_index, i.e. the slice index to place the sphere
     # in the correct slice
-    result = {'z': z, 'mean_value': 0, 'position': None}
+    result = {'sphere_index': z, 'mean_value': 0, 'position': None}
     index = (current_index, y, x)
-    if can_place_sphere(index, radius_pixels):
-        mask = create_3d_spherical_mask(index, radius_pixels, image_stack.shape)
-        mean_value = get_mean_value(image_stack, mask)
+    if can_place_sphere(index, radius_pixels, image_stack.shape):
+        mask = create_3d_spherical_mask_partial_voxels(index, radius_pixels, image_stack.shape)
+        mean_value = get_mean_value_fractional_voxels(image_stack, mask)
         result['mean_value'] = mean_value
         result['position'] = (y, x)
+    return result
+
+def process_suv_peak_3D(args, radius_pixels, image_stack):
+    sphere_index, z, y, x = args
+    result = {'sphere_index': sphere_index, 'mean_value': 0, 'position': None}
+    index = (z, y, x)
+    if can_place_sphere(index, radius_pixels, image_stack.shape):
+        mask = create_3d_spherical_mask_partial_voxels(index, radius_pixels, image_stack.shape)
+        mean_value = get_mean_value_fractional_voxels(image_stack, mask)
+        result['mean_value'] = mean_value
+        result['position'] = (z, y, x)
     return result
 
 def suv_peak_with_spherical_voi():
     global current_index, dicom_images, roi_masks, loaded_folder_path
 
-    radius_mm = 6.204  # Sphere radius in mm for a 1 mL 3D sphere
+    flag_cold_background = True  # Set to True if the background is cold (10.10. scan), False if the background is warm (05.11. scan)
+    
+    radius_mm = 3.908  # Sphere radius in mm for a 0.25 mL 3D sphere
+    
+    if False:
+        radius_mm = 6.204  # Sphere radius in mm for a 1 mL 3D sphere
+        radius_mm = 5.636  # Sphere radius in mm for a 0.75 mL 3D sphere
+        radius_mm = 4.924  # Sphere radius in mm for a 0.5 mL 3D sphere
+        radius_mm = 3.628  # Sphere radius in mm for a 0.2 mL 3D sphere
+        radius_mm = 3.296  # Sphere radius in mm for a 0.15 mL 3D sphere
+        radius_mm = 2.880  # Sphere radius in mm for a 0.1 mL 3D sphere
+        radius_mm = 2.285  # Sphere radius in mm for a 0.05 mL 3D sphere
+        radius_mm = 1.814  # Sphere radius in mm for a 0.025 mL 3D sphere
+        radius_mm = 1.440  # Sphere radius in mm for a 0.0125 mL 3D sphere
+
     dicom_image = dicom_images[current_index]
     
     # Read in the pixel size of the DICOM image
@@ -624,69 +671,84 @@ def suv_peak_with_spherical_voi():
     # Determine the number of slices the sphere covers
     num_slices = int(np.ceil(2 * radius_mm / slice_thickness))
     
-    print(f"Number of pixels equalling radius of 6.204 mm sphere: {radius_pixels:.2f}, Number of slices the sphere covers: {num_slices}")
+    print(f"Number of pixels equalling radius of {radius_mm} mm sphere: {radius_pixels:.2f}, Number of slices the sphere covers: {num_slices}")
 
     image_stack = build_image_stack()
     
     # Convert roi_masks to a NumPy array
     roi_masks_array = np.array(roi_masks)
 
+    if roi_masks_array.ndim == 4:
+        # This means that the peak value is determined over the whole physical 3D spheres, not just in the center 2D plane of the physical spheres 
+        # The first dimension of roi_masks_array corresponds to the sphere index (0 to 5), and the next three dimensions correspond to the 3D image stack.
+        if roi_masks_array.shape[1:] != image_stack.shape:
+            raise ValueError(
+                "The spatial dimensions of roi_masks must match image_stack."
+            )
+        valid_indices = [
+            (sphere_index, z, y, x)
+            for sphere_index, z, y, x in np.argwhere(roi_masks_array)
+            if 0 <= sphere_index < 6
+        ]
+    elif roi_masks_array.ndim == 3:
+        # This means that the peak value is determined in the center 2D plane of the physical spheres
+        # The first dimension of roi_masks_array corresponds to the sphere index (0 to 5), and the next two dimensions correspond to the 2D image slice (in x and y).
+        # the z values are equal to the sphere 0, sphere 1, ..., sphere 5
+        # valid_indices contains then all y and x values where roi_masks was true for z=sphere 0, sphere 1, ..., sphere 5
+        if roi_masks_array.shape[1:] != image_stack.shape[1:]:
+            raise ValueError(
+                "The spatial dimensions of roi_masks must match image_stack."
+            )
+        valid_indices = [
+            (sphere_index, y, x)
+            for sphere_index, y, x in np.argwhere(roi_masks_array)
+            if 0 <= sphere_index < 6
+        ]
+    else:
+        raise ValueError(
+            f"Expected roi_masks to have 3 or 4 dimensions; got {roi_masks_array.ndim}."
+        )
+
     print(f"Shape of image stack: {image_stack.shape}")
     print(f"roi_masks shape: {roi_masks_array.shape}")
     #print(f"roi_masks content: {roi_masks_array}")
-    # Assume roi_mask is a boolean 3D array
 
     # Initialize `max_values_per_slice` as a dictionary
-    max_values_per_slice = {z: {'max_mean': 0, 'details': []} for z in range(image_stack.shape[0])}
-
-    # the z values are equal to the sphere 0, sphere 1, ..., sphere 5
-    valid_indices = [(z, y, x) for z, y, x in np.argwhere(roi_masks_array) if 0 <= z <= 5]
-    # valid_indices contains then all y and x values wehe roi_masks was true for z=sphere 0, sphere 1, ..., sphere 5
+    max_values_per_slice = {sphere_index: {'max_mean': 0, 'details': []} for sphere_index in range(6)}
     
+    print("roi_masks_array shape:", roi_masks_array.shape)
+
     # Convert valid_indices to a NumPy array to get the shape
     valid_indices_array = np.array(valid_indices)
     print(f"Shape of valid_indices: {valid_indices_array.shape}")
 
-    try:
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            if False:
-                futures = []
-                pbar = tqdm(total=len(valid_indices), desc="Processing SUV_peak", leave=True)
+    with concurrent.futures.ThreadPoolExecutor() as executor:
+        if roi_masks_array.ndim == 4:
+            futures = {
+                executor.submit(
+                    process_suv_peak_3D, indices, radius_pixels, image_stack
+                ): indices
+                for indices in valid_indices
+            }
+        else:
+            futures = {
+                executor.submit(
+                    process_suv_peak, indices, radius_pixels, image_stack
+                ): indices
+                for indices in valid_indices
+            }
 
-                # Submit tasks to executor
-                for args in valid_indices:
-                    futures.append(executor.submit(process_suv_peak, args, radius_pixels, image_stack))
-                
-                # Update tqdm as futures complete
-                for future in concurrent.futures.as_completed(futures):
-                    result = future.result()
-                    z = result['z']
-                    mean_value = result['mean_value']
-                    position = result['position']
-                    max_values_per_slice[z].append({'mean_value': mean_value, 'position': position})
-                    pbar.update(1)
+        for future in tqdm(
+            concurrent.futures.as_completed(futures),
+            total=len(futures),
+            desc="Processing SUV_peak",
+        ):
+            result = future.result()
+            sphere_result = result['sphere_index']
+            mean_value = result['mean_value']
+            if mean_value > max_values_per_slice[sphere_result]['max_mean']:
+                max_values_per_slice[sphere_result]['max_mean'] = mean_value
 
-                pbar.close()
-        
-            # Create all futures and monitor them with tqdm
-            futures = {executor.submit(process_suv_peak, (z, y, x), radius_pixels, image_stack): (z, y, x) 
-                    for z, y, x in valid_indices}
-            for future in tqdm(concurrent.futures.as_completed(futures), total=len(futures), desc="Processing SUV_peak"):
-                result = future.result()
-                z = result['z']
-                mean_value = result['mean_value']
-                position = result['position']
-                if mean_value > max_values_per_slice[z]['max_mean']:
-                    max_values_per_slice[z]['max_mean'] = mean_value
-                # From here on z stands for the slice index and not the sphere index
-                #if z == current_index:
-                #    print(f"SUV_peak calculation in sphere {z}:")
-                #    max_values_per_slice[z].append({'mean_value': mean_value, 'position': position})
-                
-            # Print the current number of elements in the list for this slice
-            print(f"Shape of max_values_per_slice[{z}]: {len(max_values_per_slice[z])}")
-    except Exception as e:
-        print(f"Error processing task: {e}")
     if False:
         # Print results for each slice
         for z, details in max_values_per_slice.items():
@@ -707,12 +769,35 @@ def suv_peak_with_spherical_voi():
     suv_peak_values = [details['max_mean'] for details in max_values_per_slice.values()][:6] # takes the first 6 values (i.e. the SUV_peak of the 6 spheres)
     #sphere_sizes = [10, 13, 17, 22, 28, 37]
     
-    plot_suv_peak_against_sphere_size(suv_peak_values)
+    if flag_cold_background:
+        true_activity_concentration = 28136.08 # calculated the activity with the measured injected_activity and the decay constant of F-18 (in Bq)
+        background_activity_concentration = 0.00 #Bq/mL, scan on the 10.10.2024
+        measured_background = [8.562613, 9.825362, 10.876696, 11.470985, 12.027814, 14.971007] #Bq/mL, scan on the 10.10.2024
+    else:
+        #true_activity_concentration = 26166.28 # Calculated the theoretical activity at scan start [Bq/mL] (Daniel, 05. Nov. 2024 11:36 am)
+        background_activity_concentration = 6300.00 #Bq/mL, scan on the 05.11.2024
+        measured_background = [4957.60, 4987.05, 5025.63, 5077.98, 5120.96, 5151.46] #Bq/mL, scan on the 05.11.2024. Measured with c_mean as quantification method as stated in NEMA NU 2-2007
+
+    # Convert suv_peak_values to a NumPy array
+    suv_peak_values_array = np.array(suv_peak_values)
+    print(f"SUV_peak values: {suv_peak_values_array}")
+    
+    # Calculate the recovery coefficients, with background correction:
+    recovery_coefficients_subtracted = (100 * suv_peak_values_array - measured_background) / (true_activity_concentration - background_activity_concentration)
+    
+    # Without background correction:
+    recovery_coefficients_not_subtracted = 100 * suv_peak_values_array / true_activity_concentration
+    print(f"Recovery coefficients calculated without background correction: {recovery_coefficients_not_subtracted}")
+    print(f"Recovery coefficients calculated with background correction: {recovery_coefficients_subtracted}")
+
+    plot_suv_peak_against_sphere_size(recovery_coefficients_not_subtracted)
     return max_values_per_slice
 
-def plot_suv_peak_against_sphere_size(suv_peak_values):
+def plot_suv_peak_against_sphere_size(recovery_coefficients):
     global current_index, loaded_folder_path, iteration_count
 
+    FLAG_SAVE_PLOT = False
+    
     #legend_entries = ['Absolute Scattering, 2i', 'Relative Scattering, 2i', 'Absolute Scattering, 3i', 'Relative Scattering, 3i', 'Absolute Scattering, 4i', 'Relative Scattering, 4i']
     #legend_entries = ['4i, Gauss 3x3', '4i, Gauss 5x5', '4i, Gauss 7x7']
     legend_entries = ['1 iteration', '2 iterations', '3 iterations', '4 iterations', '5 iterations', '6 iterations', '7 iterations', '8 iterations']
@@ -727,14 +812,6 @@ def plot_suv_peak_against_sphere_size(suv_peak_values):
     iteration_count += 1
 
     sphere_sizes = [10, 13, 17, 22, 28, 37] # From the NEMA IQ phantom, in [mm]
-
-    true_activity_concentration = 26166.28 # Calculated the theoretical activity at scan start [Bq/mL] (Daniel, 05. Nov. 2024 11:36 am)
-    
-    # Convert suv_peak_values to a NumPy array
-    suv_peak_values_array = np.array(suv_peak_values)
-    print(f"SUV_peak values: {suv_peak_values_array}")
-    # Calculate the recovery coefficients   
-    recovery_coefficients = 100 * suv_peak_values_array / true_activity_concentration
 
     plt.figure(f'Recovery Coefficients vs Sphere Size')
     plt.plot(sphere_sizes, recovery_coefficients, marker='o') #, linestyle=line_styles[iteration_count - 1], color=colors[iteration_count - 1])
@@ -751,18 +828,19 @@ def plot_suv_peak_against_sphere_size(suv_peak_values):
     # Show the plot to the user
     plt.show(block=False)
 
-    save_path = "C://Users//DANIE//OneDrive//FAU//Master Thesis//Project//Data//Recovery Coefficients"
-    png_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.png')
-    pdf_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.pdf')
-    pickle_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.pickle')
-    
-    answer = messagebox.askyesno("Plot Saving", f"Do you want to save the plot here:\n{save_path}\nas\n{png_path}?")
-    if answer:
-        # Save the plot as PNG, PDF, and pickle files
-        plt.savefig(png_path)
-        plt.savefig(pdf_path)
-        with open(pickle_path, 'wb') as f:
-            pickle.dump(plt.gcf(), f)
+    if FLAG_SAVE_PLOT:
+        save_path = "C://Users//DANIE//OneDrive//FAU//Master Thesis//Project//Data//Recovery Coefficients"
+        png_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.png')
+        pdf_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.pdf')
+        pickle_path = os.path.join(save_path, 'NEMA_IQ_01_08_rc_calculated_with_SUV_peak_vs_sphere_size.pickle')
+
+        answer = messagebox.askyesno("Plot Saving", f"Do you want to save the plot here:\n{save_path}\nas\n{png_path}?")
+        if answer:
+            # Save the plot as PNG, PDF, and pickle files
+            plt.savefig(png_path)
+            plt.savefig(pdf_path)
+            with open(pickle_path, 'wb') as f:
+                pickle.dump(plt.gcf(), f)
 
     # Show the plot again to ensure it remains visible
     plt.show() 
@@ -770,7 +848,7 @@ def plot_suv_peak_against_sphere_size(suv_peak_values):
     if False:
         for index in np.argwhere(roi_masks):
             print("I am here")
-            if can_place_sphere(index, radius_pixels):
+            if can_place_sphere(index, radius_pixels, image_stack.shape):
                 print(f"Valid sphere center: {index}")
                 mask = create_3d_spherical_mask(index, radius_pixels, image_stack.shape)
                 #print(f"Mask created by create_3d_spherical_mask: {mask}")
@@ -787,34 +865,24 @@ def plot_suv_peak_against_sphere_size(suv_peak_values):
         print(f"SUV_peak: Max mean value: {max_mean_value} at position {max_position}")
         return max_mean_value, max_position    
 
-def can_place_sphere(center, radius_pixels):
+def can_place_sphere(center, radius_pixels, image_shape):
     """
-    Check if a sphere with given radius can be placed within the 2D ROI.
-    center: (x_center, y_center) - Center of the sphere in the 2D image.
+    Check whether a sphere's center and XY extent fit within the image.
+    center: (z_center, y_center, x_center) - Center in the 3D image.
     radius_pixels: Radius of the sphere in pixels.
-    roi_mask: 2D boolean array where True values indicate the ROI.
+    image_shape: Shape of the 3D image stack.
     """
-    global roi_masks
+    if len(center) != 3 or len(image_shape) != 3:
+        raise ValueError("center and image_shape must both have three dimensions.")
 
-    z_center, y_center, x_center = center
-    
-    # Convert roi_masks to a NumPy array
-    roi_masks_array = np.array(roi_masks)
-    depth, height, width = roi_masks_array.shape
-    if False:
-        # Check if all points within the sphere's radius are within the ROI and image boundaries
-        for y in range(max(0, int(y_center - radius_pixels)), min(height, int(y_center + radius_pixels) + 1)):
-            for x in range(max(0, int(x_center - radius_pixels)), min(width, int(x_center + radius_pixels) + 1)):
-                if (x - x_center)**2 + (y - y_center)**2 <= radius_pixels**2:
-                    if not roi_masks[y, x]:  # Check if the point is outside the ROI
-                        return False
-    #print(f"depth: {depth}, height: {height}, width: {width} z_center: {z_center}, y_center: {y_center}, x_center: {x_center}, radius_pixels: {radius_pixels}")
-    # Check if the sphere fits within the bounds of the 3D ROI
-    if (x_center - radius_pixels >= 0 and x_center + radius_pixels < height and
-        y_center - radius_pixels >= 0 and y_center + radius_pixels < width):
-        return True
-    else:
-        return False
+    _, height, width = image_shape
+    _, y_center, x_center = center
+    return (
+        y_center - radius_pixels >= 0
+        and y_center + radius_pixels < height
+        and x_center - radius_pixels >= 0
+        and x_center + radius_pixels < width
+    )
 
 def noise_vs_sphere_size():
     global dicom_images, roi_masks, fig, axs
@@ -897,7 +965,7 @@ def noise_vs_sphere_size():
     
     #print(f"IR values: {ir_values}")
     
-    #ture_activity_concentration = 28136.08 # calculated the activity with the measured injected_activity and the decay constant of F-18 (in Bq)
+    #true_activity_concentration = 28136.08 # calculated the activity with the measured injected_activity and the decay constant of F-18 (in Bq)
     true_activity_concentration = 26166.28 # [Bq/mL]. Scan from the 05.11.2024, scan start: 11:36:57 am
 
     # take the true activtiy concentration as the average of the activity concentration at the start and end of the scan
@@ -1422,7 +1490,7 @@ def create_2d_spherical_mask(center, radius_pixels, shape):
     # Control dimensions of the image stack shape
     print(shape)
 
-    height, width = shape
+    depth, height, width = shape
     #print(f"Shape of the spherical mask: {shape}")
     #print(f"Center of the sphere: z: {current_index}, y: {y_center}, x: {x_center}")
     #print(f"Radius of the sphere: {radius_pixels}")
@@ -1453,7 +1521,73 @@ def create_3d_spherical_mask(center, radius_pixels, shape):
     distance = np.sqrt((z - z_center)**2 + (y - y_center)**2 + (x - x_center)**2)
     #print(f"Distance of the sphere: {distance}")
     mask = distance <= radius_pixels
-    print(f"Shape of the mask: {mask.shape}")
+    #print(f"Shape of the mask: {mask.shape}")
+    return mask
+
+
+def create_3d_spherical_mask_partial_voxels(
+    center, radius_pixels, shape, samples_per_axis=8
+):
+    """
+    Create a 3D sphere mask with fractional voxel weights.
+
+    Each voxel's value estimates the fraction of its volume inside the sphere
+    by sampling subvoxel centers. This assumes isotropic voxels, as does
+    create_3d_spherical_mask.
+    """
+    if len(center) != 3:
+        raise ValueError("Center should be a 3D coordinate")
+    if len(shape) != 3:
+        raise ValueError("Shape should have three dimensions")
+    if not np.all(np.isfinite(center)):
+        raise ValueError("Center coordinates should be finite")
+    if not isinstance(samples_per_axis, (int, np.integer)) or isinstance(
+        samples_per_axis, (bool, np.bool_)
+    ) or samples_per_axis < 1:
+        raise ValueError("samples_per_axis should be a positive integer")
+    if not np.isfinite(radius_pixels) or radius_pixels < 0:
+        raise ValueError("radius_pixels should be a finite, non-negative number")
+
+    z_center, y_center, x_center = center
+    depth, height, width = shape
+    mask = np.zeros(shape, dtype=float)
+
+    bounds = []
+    for coordinate, size in zip(
+        (z_center, y_center, x_center), (depth, height, width)
+    ):
+        start = max(0, int(np.floor(coordinate - radius_pixels - 0.5)))
+        stop = min(size, int(np.ceil(coordinate + radius_pixels + 0.5)) + 1)
+        bounds.append((start, stop))
+
+    (z_start, z_stop), (y_start, y_stop), (x_start, x_stop) = bounds
+    if z_start >= z_stop or y_start >= y_stop or x_start >= x_stop:
+        return mask
+
+    z = np.arange(z_start, z_stop) - z_center
+    y = np.arange(y_start, y_stop) - y_center
+    x = np.arange(x_start, x_stop) - x_center
+    voxel_fractions = np.zeros((len(z), len(y), len(x)), dtype=float)
+    offsets = (np.arange(samples_per_axis) + 0.5) / samples_per_axis - 0.5
+    radius_squared = radius_pixels ** 2
+
+    for z_offset in offsets:
+        z_distance_squared = (z + z_offset)[:, None, None] ** 2
+        for y_offset in offsets:
+            yz_distance_squared = z_distance_squared + (
+                y + y_offset
+            )[None, :, None] ** 2
+            for x_offset in offsets:
+                distance_squared = yz_distance_squared + (
+                    x + x_offset
+                )[None, None, :] ** 2
+                voxel_fractions += distance_squared <= radius_squared
+
+    voxel_fractions /= samples_per_axis ** 3
+    mask[z_start:z_stop, y_start:y_stop, x_start:x_stop] = voxel_fractions
+    partial_voxel_count = np.count_nonzero((mask > 0) & (mask < 1))
+    #print(f"Number of partially included voxels in the mask: {partial_voxel_count}")
+    #print(f"Total voxel-equivalent volume of the mask: {np.sum(mask):.3f}")
     return mask
 
 
@@ -1543,13 +1677,21 @@ def process_rois_for_predefined_centers(roi_or_voi = 'voi'):
     flag_cylindrical_RC_mean_in_background_close_to_hot_sphere = False # To test center line VOI for the muscle gluteus maximus (background in a PET scan)
     # flag for the spherical RC_mean in the background but close to hot sphere
     flag_spherical_RC_mean_in_background_close_to_hot_sphere = False # To test VOI sizes for the muscle gluteus maximus (background in a PET scan)
+    # flag for choosing between hot and cold background scan
+    flag_cold_background = True # True: cold background scan from 10.10.2024, False: 1:4 ratio scan from 05.11.2024,
+
 
     # Centers of 6 2D spheres with a 344x344 image size, increasing sphere sizes
     # centers = [(200, 165), (189, 190), (160, 194), (144, 171), (154, 146), (183, 142)] 
-    # Centers for second scan in November
-    #centers = [(current_index, 212, 273), (current_index, 218, 230), (current_index, 257, 214), (current_index, 290, 240), (current_index, 284, 281), (current_index, 245, 298)]
-    # Centers for first scan in October
-    centers = [(current_index, 210, 271), (current_index, 218, 229), (current_index, 257, 214), (current_index, 290, 241), (current_index, 282, 283), (current_index, 243, 298)]            
+    if flag_cold_background:
+        # Centers for first scan in October
+        centers = [(current_index, 210, 271), (current_index, 218, 229), (current_index, 257, 214), (current_index, 290, 241), (current_index, 282, 283), (current_index, 243, 298)]            
+        #@Samuel: Enter your sphere centers here:
+        # centers = [(current_index, y, x), (current_index, y, x), (current_index, y, x), (current_index, y, x), (current_index, y, x), (current_index, y, x)]            
+    else:
+        # Centers for second scan in November
+        centers = [(current_index, 212, 273), (current_index, 218, 230), (current_index, 257, 214), (current_index, 290, 240), (current_index, 284, 281), (current_index, 245, 298)]
+    
     if flag_cylindrical_RC_mean_in_background_close_to_hot_sphere or flag_spherical_RC_mean_in_background_close_to_hot_sphere:
         centers = [(current_index, 212, 265)]
 
@@ -1597,8 +1739,8 @@ def process_rois_for_predefined_centers(roi_or_voi = 'voi'):
             # Read in the pixel size of the DICOM image
             pixel_spacing = dicom_images[0][0x0028, 0x0030].value
             radius_pixels = radius_mm / pixel_spacing[0]
-            roi_mask_temp = create_3d_spherical_mask(center, radius_pixels, shape)
-            threshold = np.max(image_stack[roi_mask_temp]) * 0.41 # to be used for isocontouring
+            roi_mask_temp = create_3d_spherical_mask_partial_voxels(center, radius_pixels, shape)
+            threshold = np.max(image_stack[roi_mask_temp > 0]) * 0.41 # to be used for isocontouring
             
             #print(f"Threshold:", threshold)
             
@@ -1635,7 +1777,7 @@ def process_rois_for_predefined_centers(roi_or_voi = 'voi'):
                     # Read in the pixel size of the DICOM image
                     pixel_spacing = dicom_images[0][0x0028, 0x0030].value
                     radius_pixels = radius_mm / pixel_spacing[0]
-                    roi_mask_temp = create_3d_spherical_mask(center, radius_pixels, shape)
+                    roi_mask_temp = create_3d_spherical_mask_partial_voxels(center, radius_pixels, shape)
                 #print(f"VOI {len(roi_masks) + 1}, Max Value: {true_activity_concentration:.2f}, Number of Pixels: {np.sum(roi_mask_temp)}")
                 print("Created spherical VOI")
             print(f"Number of voxels in VOI: {np.sum(roi_mask_temp)}")
@@ -1653,16 +1795,24 @@ def process_rois_for_predefined_centers(roi_or_voi = 'voi'):
     # Calculate the mean values of the different ROIs/VOIs
     for i, roi_in_roi_masks in enumerate(roi_masks):
         if roi_in_roi_masks.ndim == 3:
-            mean_value = np.mean(image_stack[roi_in_roi_masks])
-            max_value = np.max(image_stack[roi_in_roi_masks])
+            included_voxels = roi_in_roi_masks > 0
+            voxel_values = image_stack[included_voxels]
+            mean_value = get_mean_value_fractional_voxels(
+                image_stack, roi_in_roi_masks
+            )
+            max_value = np.max(voxel_values)
             # Calculate the mean of the four highest values
-            four_highest_values = np.partition(image_stack[roi_in_roi_masks].flatten(), -4)[-4:]
+            four_highest_values = np.partition(voxel_values, -4)[-4:]
             mean_four_highest = np.mean(four_highest_values)
         else:
-            mean_value = np.mean(selected_slice[roi_in_roi_masks])
-            max_value = np.max(selected_slice[roi_in_roi_masks])
+            included_voxels = roi_in_roi_masks > 0
+            voxel_values = selected_slice[included_voxels]
+            mean_value = get_mean_value_fractional_voxels(
+                selected_slice, roi_in_roi_masks
+            )
+            max_value = np.max(voxel_values)
             # Calculate the mean of the four highest values
-            four_highest_values = np.partition(selected_slice[roi_in_roi_masks].flatten(), -4)[-4:]
+            four_highest_values = np.partition(voxel_values, -4)[-4:]
             mean_four_highest = np.mean(four_highest_values)
         num_pixels = np.sum(roi_in_roi_masks)
         mean_values.append(mean_value)
@@ -1672,25 +1822,29 @@ def process_rois_for_predefined_centers(roi_or_voi = 'voi'):
         #print(f"SUV_max value for VOI {i + 1}: {max_value:.2f}")
         #print(f"Number of pixels in VOI {i + 1}: {num_pixels}")
  
+    for i, mean_value in enumerate(mean_values):
+        print(f"Mean value for the {sphere_sizes[i]} mm sphere: {mean_value:.4f}")
+    
     # Calculate the recovery coefficient of the different ROIs using the stored mean values
     #print(f"True activity: {true_activity_concentration:.2f}")
-    print("Background mean values: ", background_mean_values)
+    #print("Background mean values: ", background_mean_values)
     for i, mean_value in enumerate(mean_of_four_highest_values):
-        print(f"Mean value in background for VOI {i + 1}: {background_mean_values[i]:.2f}")
+        print(f"Mean value in background for the {sphere_sizes[i]} mm sphere: {background_mean_values[i]:.4f}")
         recovery_coefficient = ((100 * mean_value - background_mean_values[i]) / true_activity_concentration) + background_mean_values[i]
         recovery_coefficients.append(recovery_coefficient)
-        #print(f"Recovery coefficient for VOI {i + 1}: {recovery_coefficient:.2f}")
-    print(f"Length of recovery coefficients: {len(recovery_coefficients)}")
-    print("RC: ", recovery_coefficients)
+        #print(f"Recovery coefficient for {sphere_sizes[i]} mm sphere: {recovery_coefficient:.2f}")
+    #print(f"Length of recovery coefficients: {len(recovery_coefficients)}")
+    #print("RC: ", recovery_coefficients)
     # Ensure the length of voi_sizes matches the length of recovery_coefficients
     #if len(voi_sizes) != len(recovery_coefficients):
     #    raise ValueError("The length of VOI numbers does not match the length of recovery coefficients.")
     
+
     # Convert roi_masks to a NumPy array
     roi_masks_array = np.array(roi_masks)
     #print(f"Roi masks shape: {roi_masks_array.shape}")
 
-    plot_recovery_coefficients(recovery_coefficients, sphere_sizes)
+    #plot_recovery_coefficients(recovery_coefficients, sphere_sizes)
 
     return roi_masks
 

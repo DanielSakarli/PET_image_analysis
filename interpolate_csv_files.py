@@ -11,11 +11,18 @@ X_MAX = 37.0
 N_POINTS = 800
 
 
-def interpolate_csv_file(input_path: Path, output_path: Path) -> None:
-    """Interpolate a recovery-curve CSV to 800 points between 0 and 37 mm and save it."""
+def interpolate_csv_file(
+    input_path: Path, output_path: Path, enforce_zero: bool = False
+) -> None:
+    """Interpolate a recovery curve, optionally enforcing a (0, 0) data point."""
     rc_curve = np.loadtxt(input_path, delimiter=",", skiprows=1)
     x_data = rc_curve[:, 0]
     y_data = rc_curve[:, 1]
+
+    if enforce_zero:
+        nonzero_x = x_data != X_MIN
+        x_data = np.concatenate(([X_MIN], x_data[nonzero_x]))
+        y_data = np.concatenate(([0.0], y_data[nonzero_x]))
 
     order = np.argsort(x_data)
     x_sorted = x_data[order]
@@ -51,6 +58,12 @@ def main() -> None:
         output_path = DATA_DIR / f"interpolated_{input_path.name}"
         interpolate_csv_file(input_path, output_path)
         print(f"Saved {output_path.name}")
+
+        enforced_zero_path = (
+            DATA_DIR / f"interpolated_{input_path.stem}_enforced_zero.csv"
+        )
+        interpolate_csv_file(input_path, enforced_zero_path, enforce_zero=True)
+        print(f"Saved {enforced_zero_path.name}")
 
 
 if __name__ == "__main__":
